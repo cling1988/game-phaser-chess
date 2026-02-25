@@ -1,5 +1,9 @@
 export type PieceColor = "white" | "black";
 
+export type AiMode = "human" | "first" | "gemini";
+
+export type AiStyle = "balanced" | "aggressive" | "positional" | "endgame";
+
 export type PieceType =
   | "king"
   | "queen"

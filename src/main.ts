@@ -5,7 +5,7 @@ import { ChessScene } from "./scenes/ChessScene";
 const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: "game-container",
-  width: 960,
+  width: 1080,
   height: 720,
   backgroundColor: "#111111",
   scene: [MenuScene, ChessScene],

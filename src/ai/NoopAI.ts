@@ -2,7 +2,11 @@ import type { ChessAI } from "./ChessAI";
 import type { LegalMove, PieceColor } from "../chess/types";
 
 export class NoopAI implements ChessAI {
-  chooseMove(_boardSnapshot: string, _turn: PieceColor, _legalMoves: LegalMove[]): LegalMove | null {
+  async chooseMove(
+    _boardSnapshot: string,
+    _turn: PieceColor,
+    _legalMoves: LegalMove[],
+  ): Promise<LegalMove | null> {
     return null;
   }
 }

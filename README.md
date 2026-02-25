@@ -34,13 +34,27 @@ npm run preview
 - Last move origin/destination highlight on board
 - Side-panel legend for highlight colors
 - Reset game and return to menu actions
+- Menu-driven play modes: 2 Players, AI First, and AI Gemini (gemini-2.5-flash-lite)
 
 ## Controls
 
 - Click one of your pieces to select it
 - Click a highlighted square to move
 - For pawn promotion, choose the piece in the dialog
-- Use `AI: Off / AI: First` to toggle Black AI mode
+- Choose side and mode from the start menu before each game
 - Use `Undo` and `Redo` to step through move history
 - Keyboard: `Z` = Undo, `Y` = Redo
 - Hover over move history and use mouse wheel to scroll
+
+## Gemini mode setup
+
+Create a `.env.local` file in the project root:
+
+```bash
+VITE_GEMINI_API_KEY=your_api_key_here
+```
+
+Notes:
+
+- Gemini mode runs in the browser and requires internet access.
+- If Gemini cannot return a move, the game retries once and then falls back to `AI: First`.

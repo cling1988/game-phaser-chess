@@ -6,11 +6,12 @@ import {
   TILE_SIZE,
 } from "../chess/constants";
 import { ChessGame } from "../chess/ChessGame";
-import type { GameStatus, LegalMove, PieceType, Square } from "../chess/types";
+import type { AiMode, AiStyle, GameStatus, LegalMove, PieceColor, PieceType, Square } from "../chess/types";
 import { PromotionDialog } from "../ui/PromotionDialog";
 import type { ChessAI } from "../ai/ChessAI";
 import { NoopAI } from "../ai/NoopAI";
 import { FirstMoveAI } from "../ai/FirstMoveAI";
+import { GeminiAI } from "../ai/GeminiAI";
 
 const FILE_LABELS = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
@@ -34,15 +35,30 @@ interface MoveRecord {
   promotionChoice: PieceType | undefined;
 }
 
+interface ChessSceneData {
+  playerSide?: PieceColor;
+  aiMode?: AiMode;
+  aiStyle?: AiStyle;
+}
+
+const AI_RETRY_LIMIT = 1;
+
 export class ChessScene extends Phaser.Scene {
   private readonly gameState = new ChessGame();
 
-  private readonly aiByMode: Record<string, ChessAI> = {
+  private readonly aiByMode: Record<AiMode, ChessAI> = {
     human: new NoopAI(),
     first: new FirstMoveAI(),
+    gemini: new GeminiAI(),
   };
 
-  private aiMode: "human" | "first" = "human";
+  private aiMode: AiMode = "human";
+
+  private aiStyle: AiStyle = "balanced";
+
+  private aiRequestId = 0;
+
+  private playerSide: PieceColor = "white";
 
   private readonly pieceSprites = new Map<string, Phaser.GameObjects.Image>();
 
@@ -65,8 +81,6 @@ export class ChessScene extends Phaser.Scene {
   private capturedWhiteText!: Phaser.GameObjects.Text;
 
   private capturedBlackText!: Phaser.GameObjects.Text;
-
-  private aiModeButton!: Phaser.GameObjects.Text;
 
   private promotionDialog!: PromotionDialog;
 
@@ -111,7 +125,29 @@ export class ChessScene extends Phaser.Scene {
     });
   }
 
-  create(): void {
+  create(data?: ChessSceneData): void {
+    const incomingSide = data?.playerSide;
+    const incomingAiMode = data?.aiMode;
+    const incomingAiStyle = data?.aiStyle;
+    this.playerSide = incomingSide === "black" ? "black" : "white";
+    this.aiMode = incomingAiMode === "first" || incomingAiMode === "gemini" ? incomingAiMode : "human";
+    this.aiStyle =
+      incomingAiStyle === "aggressive" ||
+      incomingAiStyle === "positional" ||
+      incomingAiStyle === "endgame"
+        ? incomingAiStyle
+        : "balanced";
+    this.gameState.reset();
+    this.selection = null;
+    this.legalMoves = [];
+    this.moveHistory = [];
+    this.capturedByWhite = [];
+    this.capturedByBlack = [];
+    this.playedMoves = [];
+    this.redoMoves = [];
+    this.lastMoveSquares = null;
+    this.historyScrollOffset = 0;
+
     this.promotionDialog = new PromotionDialog(this);
     this.boardGraphics = this.add.graphics();
     this.highlightGraphics = this.add.graphics();
@@ -213,36 +249,13 @@ export class ChessScene extends Phaser.Scene {
       color: "#f5f5f5",
     });
 
-    const menuButton = this.add
-      .text(760, 20, "Back", {
-        fontFamily: "Arial",
-        fontSize: "24px",
-        color: "#111111",
-        backgroundColor: "#dddddd",
-        padding: { x: 12, y: 8 },
-      })
-      .setInteractive({ useHandCursor: true });
-
-    menuButton.on("pointerdown", () => {
-      this.scene.start("menu-scene");
-    });
-
-    const restartButton = this.add
-      .text(840, 20, "Reset", {
-        fontFamily: "Arial",
-        fontSize: "24px",
-        color: "#111111",
-        backgroundColor: "#dddddd",
-        padding: { x: 12, y: 8 },
-      })
-      .setInteractive({ useHandCursor: true });
-
-    restartButton.on("pointerdown", () => {
-      this.resetGame("New game started.");
-    });
+    const controlsY = 20;
+    const controlGap = 12;
+    const boardRightX = BOARD_OFFSET_X + BOARD_SIZE * TILE_SIZE;
+    const controlsX = boardRightX + 20;
 
     const undoButton = this.add
-      .text(520, 20, "Undo", {
+      .text(0, controlsY, "Undo", {
         fontFamily: "Arial",
         fontSize: "24px",
         color: "#111111",
@@ -255,8 +268,37 @@ export class ChessScene extends Phaser.Scene {
       this.undoMove();
     });
 
+    const restartButton = this.add
+      .text(0, controlsY, "Reset", {
+        fontFamily: "Arial",
+        fontSize: "24px",
+        color: "#111111",
+        backgroundColor: "#dddddd",
+        padding: { x: 12, y: 8 },
+      })
+      .setInteractive({ useHandCursor: true });
+
+    restartButton.on("pointerdown", () => {
+      this.resetGame("New game started.");
+    });
+
+    const menuButton = this.add
+      .text(0, controlsY, "Back", {
+        fontFamily: "Arial",
+        fontSize: "24px",
+        color: "#111111",
+        backgroundColor: "#dddddd",
+        padding: { x: 12, y: 8 },
+      })
+      .setInteractive({ useHandCursor: true });
+
+    menuButton.on("pointerdown", () => {
+      this.aiRequestId += 1;
+      this.scene.start("menu-scene");
+    });
+
     const redoButton = this.add
-      .text(580, 20, "Redo", {
+      .text(0, controlsY, "Redo", {
         fontFamily: "Arial",
         fontSize: "24px",
         color: "#111111",
@@ -269,31 +311,17 @@ export class ChessScene extends Phaser.Scene {
       this.redoMove();
     });
 
+    undoButton.setPosition(controlsX, controlsY);
+    redoButton.setPosition(controlsX, undoButton.y + undoButton.height + controlGap);
+    menuButton.setPosition(controlsX, redoButton.y + redoButton.height + controlGap);
+    restartButton.setPosition(controlsX, menuButton.y + menuButton.height + controlGap);
+
     this.input.keyboard?.on("keydown-Z", () => {
       this.undoMove();
     });
 
     this.input.keyboard?.on("keydown-Y", () => {
       this.redoMove();
-    });
-
-    this.aiModeButton = this.add
-      .text(640, 20, this.getAiButtonLabel(), {
-        fontFamily: "Arial",
-        fontSize: "24px",
-        color: "#111111",
-        backgroundColor: "#dddddd",
-        padding: { x: 12, y: 8 },
-      })
-      .setInteractive({ useHandCursor: true });
-
-    this.aiModeButton.on("pointerdown", () => {
-      this.aiMode = this.aiMode === "human" ? "first" : "human";
-      this.aiModeButton.setText(this.getAiButtonLabel());
-      this.updateStatus(
-        this.aiMode === "human" ? "AI disabled (local 2-player)." : "AI mode enabled for Black.",
-      );
-      this.tryAiTurn();
     });
 
     this.input.on("pointerdown", (pointer: Phaser.Input.Pointer) => {
@@ -327,10 +355,15 @@ export class ChessScene extends Phaser.Scene {
     this.renderBoard();
     this.renderPieces();
     this.refreshPanels();
-    this.updateStatus("White to move.");
+    this.updateStatus("Game started.");
+    void this.tryAiTurn();
   }
 
   private onSquareClicked(square: Square): void {
+    if (this.aiMode !== "human" && this.gameState.getTurn() === this.getAiSide()) {
+      return;
+    }
+
     if (this.selection) {
       const move = this.legalMoves.find(
         (candidate) => candidate.to.file === square.file && candidate.to.rank === square.rank,
@@ -385,23 +418,67 @@ export class ChessScene extends Phaser.Scene {
 
     const baseMessage = `${this.describeSquare(move.from)} → ${this.describeSquare(move.to)}`;
     this.updateStatus(`${baseMessage} · ${result.message}`);
-    this.tryAiTurn();
+    void this.tryAiTurn();
   }
 
-  private tryAiTurn(): void {
-    if (this.aiMode === "human" || this.gameState.getTurn() !== "black") {
+  private async tryAiTurn(): Promise<void> {
+    if (this.aiMode === "human" || this.gameState.getTurn() !== this.getAiSide()) {
       return;
     }
 
     const legalMoves = this.collectAllLegalMovesForCurrentTurn();
+    if (legalMoves.length === 0) {
+      return;
+    }
+
+    const requestId = ++this.aiRequestId;
+    this.updateStatus("AI thinking...");
+
     const ai = this.aiByMode[this.aiMode];
-    const aiMove = ai.chooseMove(
-      JSON.stringify(this.gameState.getBoard()),
-      this.gameState.getTurn(),
-      legalMoves,
-    );
+    const boardSnapshot = JSON.stringify(this.gameState.getBoard());
+    const turn = this.gameState.getTurn();
+
+    let aiMove = await ai.chooseMove(boardSnapshot, turn, legalMoves, { style: this.aiStyle });
+    if (requestId !== this.aiRequestId) {
+      return;
+    }
+
+    if (!aiMove && this.aiMode === "gemini") {
+      this.updateStatus("AI retrying...");
+      for (let attempt = 0; attempt < AI_RETRY_LIMIT; attempt += 1) {
+        aiMove = await ai.chooseMove(boardSnapshot, turn, legalMoves, { style: this.aiStyle });
+        if (requestId !== this.aiRequestId) {
+          return;
+        }
+        if (aiMove) {
+          break;
+        }
+      }
+    }
 
     if (!aiMove) {
+      if (this.aiMode === "gemini") {
+        const fallbackMove = await this.aiByMode.first.chooseMove(boardSnapshot, turn, legalMoves, {
+          style: this.aiStyle,
+        });
+        if (requestId !== this.aiRequestId) {
+          return;
+        }
+
+        if (!fallbackMove) {
+          this.updateStatus("AI could not find a legal move.");
+          return;
+        }
+
+        aiMove = fallbackMove;
+        this.updateStatus("Gemini unavailable, used fallback move.");
+      } else {
+        this.updateStatus("AI could not find a legal move.");
+        return;
+      }
+    }
+
+    if (requestId !== this.aiRequestId) {
       return;
     }
 
@@ -476,6 +553,7 @@ export class ChessScene extends Phaser.Scene {
     this.redoMoves.push(undone);
     this.rebuildFromPlayedMoves();
     this.updateStatus("Undid last move.");
+    void this.tryAiTurn();
   }
 
   private redoMove(): void {
@@ -491,6 +569,7 @@ export class ChessScene extends Phaser.Scene {
     this.playedMoves.push(redone);
     this.rebuildFromPlayedMoves();
     this.updateStatus("Redid move.");
+    void this.tryAiTurn();
   }
 
   private rebuildFromPlayedMoves(): void {
@@ -537,6 +616,7 @@ export class ChessScene extends Phaser.Scene {
     this.renderPieces();
     this.refreshPanels();
     this.updateStatus(message);
+    void this.tryAiTurn();
   }
 
   private collectAllLegalMovesForCurrentTurn(): LegalMove[] {
@@ -794,8 +874,8 @@ export class ChessScene extends Phaser.Scene {
     return labels[pieceType];
   }
 
-  private getAiButtonLabel(): string {
-    return this.aiMode === "human" ? "AI: Off" : "AI: First";
+  private getAiSide(): PieceColor {
+    return this.playerSide === "white" ? "black" : "white";
   }
 
   private cloneMove(move: LegalMove): LegalMove {
